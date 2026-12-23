@@ -22,4 +22,4 @@ respectively.
 * style.css - Styling
 * app.js - Algorithms for encryption and decryption
 * crypto-js.min.js - A workaround used because the browser was blocking CryptoJS causing
-  a mismatch in the SRI hash integrity.
+  errors when trying to use DES and 3DES algorithms.
