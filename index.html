@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Encryption Systems</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Encryption Systems</h1>
+      <p class="subtitle">Encrypt and decrypt text with AES, DES, 3DES, or RSA</p>
+    </header>
+
+    <main>
+      <!-- Mode Toggle -->
+      <div class="mode-toggle">
+        <button class="mode-btn active" id="btn-encrypt" onclick="setMode('encrypt')">Encrypt</button>
+        <button class="mode-btn" id="btn-decrypt" onclick="setMode('decrypt')">Decrypt</button>
+      </div>
+
+      <!-- Algorithm Selector -->
+      <div class="card">
+        <label class="card-label">Algorithm</label>
+        <div class="algo-grid">
+          <button class="algo-btn active" data-algo="AES" onclick="setAlgo(this)">AES-256</button>
+          <button class="algo-btn" data-algo="DES" onclick="setAlgo(this)">DES</button>
+          <button class="algo-btn" data-algo="3DES" onclick="setAlgo(this)">3DES</button>
+          <button class="algo-btn" data-algo="RSA" onclick="setAlgo(this)">RSA-OAEP</button>
+        </div>
+      </div>
+
+      <!-- Key / Options -->
+      <div class="card" id="key-section">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- RSA Key Management -->
+      <div class="card hidden" id="rsa-key-section">
+        <label class="card-label">RSA Keys</label>
+        <div class="rsa-actions">
+          <button class="btn btn-secondary" onclick="generateRSAKeys()">Generate Key Pair</button>
+          <span class="key-status" id="rsa-status">No keys loaded</span>
+        </div>
+        <div class="key-pair-fields">
+          <div class="field-group">
+            <label>Public Key (PEM)</label>
+            <textarea id="rsa-public" rows="4" placeholder="Paste or generate a public key…"></textarea>
+          </div>
+          <div class="field-group">
+            <label>Private Key (PEM)</label>
+            <textarea id="rsa-private" rows="4" placeholder="Paste or generate a private key…"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- Input -->
+      <div class="card">
+        <label class="card-label" id="input-label">Plaintext</label>
+        <textarea id="input-text" rows="5" placeholder="Enter text here…"></textarea>
+      </div>
+
+      <!-- Action Button -->
+      <button class="btn btn-primary btn-large" onclick="run()">
+        <span id="action-label">Encrypt</span>
+      </button>
+
+      <!-- Output -->
+      <div class="card output-card hidden" id="output-section">
+        <div class="output-header">
+          <label class="card-label" id="output-label">Ciphertext</label>
+          <button class="btn btn-ghost btn-small" onclick="copyOutput()">Copy</button>
+        </div>
+        <textarea id="output-text" rows="5" readonly></textarea>
+
+        <!-- IV / metadata display -->
+        <div id="meta-section" class="meta hidden"></div>
+      </div>
+
+      <!-- Error -->
+      <div class="error hidden" id="error-box"></div>
+    </main>
+  </div>
+
+  <!-- CryptoJS for DES / 3DES (local copy) -->
+  <script src="crypto-js.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
