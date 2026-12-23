@@ -292,6 +292,20 @@ select option { background: var(--surface2); }
   font-size: 0.875rem;
 }
 
+/* ── Field hints & notes ──────────────────────────────────── */
+.field-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: -0.25rem;
+}
+
+.field-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
 /* ── Utility ──────────────────────────────────────────────── */
 .hidden { display: none !important; }
 
