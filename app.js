@@ -1,6 +1,9 @@
 /* ═══════════════════════════════════════════════════════════
-   Cipher Lab — app.js
-   Algorithms: AES-256-CBC (Web Crypto), DES, 3DES (CryptoJS), RSA-OAEP (Web Crypto)
+   Encryption Systems — app.js
+   AES-256-GCM  (Web Crypto, PBKDF2 key derivation)
+   DES          (CryptoJS, raw key bytes enforced)
+   3DES         (CryptoJS, raw key bytes enforced)
+   RSA-OAEP     (Web Crypto, 2048-bit)
    ═══════════════════════════════════════════════════════════ */
 
 'use strict';
@@ -8,9 +11,14 @@
 // ── State ────────────────────────────────────────────────────
 let currentMode = 'encrypt';   // 'encrypt' | 'decrypt'
 let currentAlgo = 'AES';       // 'AES' | 'DES' | '3DES' | 'RSA'
+let rsaKeyPair  = null;
 
-// Persisted RSA CryptoKey objects
-let rsaKeyPair = null;
+// Magic prefix embedded in DES/3DES plaintext so decryption can detect a wrong key.
+// Must be pure ASCII and long enough to be statistically reliable.
+const DES_MAGIC = 'ENCSYS::';
+
+// PBKDF2 iteration count for AES key derivation.
+const PBKDF2_ITERATIONS = 100_000;
 
 // ── Init ─────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -43,7 +51,7 @@ function setAlgo(btn) {
 
 // ── Key Section Renderer ─────────────────────────────────────
 function renderKeySection() {
-  const sec = document.getElementById('key-section');
+  const sec    = document.getElementById('key-section');
   const rsaSec = document.getElementById('rsa-key-section');
 
   if (currentAlgo === 'RSA') {
@@ -60,7 +68,7 @@ function renderKeySection() {
       <label class="card-label">Key & Options</label>
       <div class="field-row two-col">
         <div class="field-group">
-          <label>Secret Key</label>
+          <label>Passphrase</label>
           <input type="password" id="sym-key" placeholder="Enter a passphrase…" autocomplete="off" />
         </div>
         <div class="field-group">
@@ -72,19 +80,28 @@ function renderKeySection() {
           </select>
         </div>
       </div>
-      <div class="field-group" id="iv-row-wrap">
-        <label>IV (hex) — leave blank to auto-generate on encrypt</label>
-        <input type="text" id="iv-input" placeholder="16-byte hex e.g. a1b2c3d4e5f60718…" autocomplete="off" />
-      </div>`;
-  } else {
-    // DES / 3DES
-    const bits = currentAlgo === 'DES' ? '8-character (64-bit)' : '24-character (192-bit)';
+      <p class="field-hint">Key is derived via PBKDF2 (100 000 iterations, SHA-256) with a random salt. The salt is stored in the ciphertext.</p>`;
+
+  } else if (currentAlgo === 'DES') {
     sec.innerHTML = `
       <label class="card-label">Key</label>
       <div class="field-group">
-        <label>Secret Key <span style="color:var(--muted);font-weight:400">(${bits})</span></label>
-        <input type="password" id="sym-key" placeholder="Enter key…" autocomplete="off" />
-      </div>`;
+        <label>Secret Key <span class="field-note">— exactly 8 characters (64-bit)</span></label>
+        <input type="password" id="sym-key" placeholder="Enter exactly 8 characters…"
+               maxlength="8" autocomplete="off" />
+      </div>
+      <p class="field-hint">DES uses a fixed 64-bit key. The value you enter is used byte-for-byte — no hashing.</p>`;
+
+  } else {
+    // 3DES
+    sec.innerHTML = `
+      <label class="card-label">Key</label>
+      <div class="field-group">
+        <label>Secret Key <span class="field-note">— exactly 24 characters (192-bit)</span></label>
+        <input type="password" id="sym-key" placeholder="Enter exactly 24 characters…"
+               maxlength="24" autocomplete="off" />
+      </div>
+      <p class="field-hint">3DES uses a fixed 192-bit key. The value you enter is used byte-for-byte — no hashing.</p>`;
   }
 }
 
@@ -139,87 +156,156 @@ async function run() {
   }
 }
 
-// ── AES (Web Crypto API — AES-CBC) ───────────────────────────
+// ── AES-GCM (Web Crypto API + PBKDF2) ────────────────────────
+// Output format (all hex, colon-separated): salt:iv:ciphertext+authtag
+// GCM appends a 16-byte authentication tag to the ciphertext automatically.
+// Any modification to the ciphertext, IV, or key causes decryption to throw.
 async function runAES(input) {
-  const keyStr  = document.getElementById('sym-key')?.value;
-  if (!keyStr)  throw new Error('A secret key is required for AES.');
+  const passphrase = document.getElementById('sym-key')?.value;
+  if (!passphrase) throw new Error('A passphrase is required for AES.');
 
-  const bits    = parseInt(document.getElementById('aes-bits').value, 10);
-  const ivInput = document.getElementById('iv-input')?.value.trim();
-
-  // Derive a fixed-length key from the passphrase via SHA-256/384/512
-  const hashName  = bits === 128 ? 'SHA-256' : bits === 192 ? 'SHA-384' : 'SHA-512';
-  const keyBytes  = await sha(keyStr, hashName, bits / 8);
-  const cryptoKey = await window.crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false,
-    currentMode === 'encrypt' ? ['encrypt'] : ['decrypt']);
+  const bits = parseInt(document.getElementById('aes-bits').value, 10);
 
   if (currentMode === 'encrypt') {
-    let iv;
-    if (ivInput) {
-      if (ivInput.length !== 32) throw new Error('IV must be exactly 32 hex characters (16 bytes).');
-      iv = hexToBytes(ivInput);
-    } else {
-      iv = window.crypto.getRandomValues(new Uint8Array(16));
-    }
+    const salt      = window.crypto.getRandomValues(new Uint8Array(16));
+    const iv        = window.crypto.getRandomValues(new Uint8Array(12)); // 96-bit IV for GCM
+    const cryptoKey = await deriveAESKey(passphrase, salt, bits);
 
-    const enc     = new TextEncoder();
-    const cipher  = await window.crypto.subtle.encrypt({ name: 'AES-CBC', iv }, cryptoKey, enc.encode(input));
+    const enc    = new TextEncoder().encode(input);
+    const cipher = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, enc);
+
+    const saltHex = bytesToHex(salt);
     const ivHex   = bytesToHex(iv);
-    const ctHex   = bytesToHex(new Uint8Array(cipher));
+    const ctHex   = bytesToHex(new Uint8Array(cipher)); // includes GCM auth tag
 
     return {
-      output: ivHex + ':' + ctHex,
-      meta: `<strong>Format:</strong> iv:ciphertext (hex)<br>
+      output: `${saltHex}:${ivHex}:${ctHex}`,
+      meta: `<strong>Mode:</strong> AES-GCM (authenticated)<br>
+             <strong>Key derivation:</strong> PBKDF2, ${PBKDF2_ITERATIONS.toLocaleString()} iterations, SHA-256<br>
+             <strong>Salt (hex):</strong> ${saltHex}<br>
              <strong>IV (hex):</strong> ${ivHex}<br>
              <strong>Key size:</strong> ${bits}-bit`
     };
-  } else {
-    // Decrypt
-    const parts = input.split(':');
-    if (parts.length < 2) throw new Error('Expected format: iv:ciphertext (separated by colon).');
-    const ivHex = parts[0];
-    const ctHex = parts.slice(1).join(':');
-    if (ivHex.length !== 32) throw new Error('IV portion must be 32 hex characters (16 bytes).');
 
-    const iv     = hexToBytes(ivHex);
-    const ct     = hexToBytes(ctHex);
-    const plain  = await window.crypto.subtle.decrypt({ name: 'AES-CBC', iv }, cryptoKey, ct);
+  } else {
+    // Decrypt — parse salt:iv:ciphertext
+    const parts = input.split(':');
+    if (parts.length !== 3) throw new Error('Expected format: salt:iv:ciphertext (three colon-separated hex segments).');
+
+    const [saltHex, ivHex, ctHex] = parts;
+    if (saltHex.length !== 32) throw new Error('Salt segment must be 32 hex characters (16 bytes).');
+    if (ivHex.length   !== 24) throw new Error('IV segment must be 24 hex characters (12 bytes).');
+    if (!isValidHex(saltHex) || !isValidHex(ivHex) || !isValidHex(ctHex))
+      throw new Error('Ciphertext contains invalid hex characters.');
+
+    const salt      = hexToBytes(saltHex);
+    const iv        = hexToBytes(ivHex);
+    const ct        = hexToBytes(ctHex);
+    const cryptoKey = await deriveAESKey(passphrase, salt, bits);
+
+    let plain;
+    try {
+      plain = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, ct);
+    } catch {
+      // GCM auth failure — wrong key or tampered ciphertext
+      throw new Error('Decryption failed — wrong passphrase or the ciphertext has been tampered with.');
+    }
+
     return { output: new TextDecoder().decode(plain) };
   }
 }
 
-// ── DES (CryptoJS) ───────────────────────────────────────────
+// Derive an AES CryptoKey from a passphrase + salt using PBKDF2.
+async function deriveAESKey(passphrase, salt, bits) {
+  const enc      = new TextEncoder().encode(passphrase);
+  const baseKey  = await window.crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveKey']);
+  return window.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: bits },
+    false,
+    currentMode === 'encrypt' ? ['encrypt'] : ['decrypt']
+  );
+}
+
+// ── DES (CryptoJS — raw key bytes) ───────────────────────────
+// CryptoJS accepts a WordArray as the key, bypassing its passphrase-based
+// key derivation (OpenSSL EVP_BytesToKey / MD5). This enforces the real
+// 64-bit key length and makes the key material predictable.
 function runDES(input) {
-  if (typeof CryptoJS === 'undefined') throw new Error('CryptoJS failed to load. Check your internet connection or that crypto-js.min.js is present.');
-  const key = document.getElementById('sym-key')?.value;
-  if (!key) throw new Error('A secret key is required for DES.');
+  if (typeof CryptoJS === 'undefined')
+    throw new Error('CryptoJS failed to load — make sure crypto-js.min.js is present.');
+
+  const keyStr = document.getElementById('sym-key')?.value ?? '';
+  if (keyStr.length === 0) throw new Error('A key is required for DES.');
+  if (keyStr.length !== 8) throw new Error(`DES requires exactly 8 characters. You entered ${keyStr.length}.`);
+
+  const keyWA = CryptoJS.enc.Latin1.parse(keyStr); // raw bytes, no hashing
 
   if (currentMode === 'encrypt') {
-    const ct = CryptoJS.DES.encrypt(input, key).toString();
-    return { output: ct, meta: '<strong>Format:</strong> CryptoJS OpenSSL-style base64' };
+    const ivWA = generateCryptoJSIV(8);
+    const ct   = CryptoJS.DES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
+    return {
+      output: ct,
+      meta: '<strong>Format:</strong> CryptoJS base64 (IV prepended internally)<br>' +
+            '<strong>Key:</strong> raw 64-bit (no hashing)'
+    };
   } else {
-    const bytes = CryptoJS.DES.decrypt(input, key);
-    const plain = bytes.toString(CryptoJS.enc.Utf8);
-    if (!plain) throw new Error('Decryption failed — wrong key or malformed ciphertext.');
-    return { output: plain };
+    const bytes = CryptoJS.DES.decrypt(input, keyWA, {});
+    return verifyAndDecode(bytes, 'DES');
   }
 }
 
-// ── 3DES (CryptoJS) ──────────────────────────────────────────
+// ── 3DES (CryptoJS — raw key bytes) ──────────────────────────
 function run3DES(input) {
-  if (typeof CryptoJS === 'undefined') throw new Error('CryptoJS failed to load. Check your internet connection or that crypto-js.min.js is present.');
-  const key = document.getElementById('sym-key')?.value;
-  if (!key) throw new Error('A secret key is required for 3DES.');
+  if (typeof CryptoJS === 'undefined')
+    throw new Error('CryptoJS failed to load — make sure crypto-js.min.js is present.');
+
+  const keyStr = document.getElementById('sym-key')?.value ?? '';
+  if (keyStr.length === 0) throw new Error('A key is required for 3DES.');
+  if (keyStr.length !== 24) throw new Error(`3DES requires exactly 24 characters. You entered ${keyStr.length}.`);
+
+  const keyWA = CryptoJS.enc.Latin1.parse(keyStr); // raw bytes, no hashing
 
   if (currentMode === 'encrypt') {
-    const ct = CryptoJS.TripleDES.encrypt(input, key).toString();
-    return { output: ct, meta: '<strong>Format:</strong> CryptoJS OpenSSL-style base64' };
+    const ivWA = generateCryptoJSIV(8);
+    const ct   = CryptoJS.TripleDES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
+    return {
+      output: ct,
+      meta: '<strong>Format:</strong> CryptoJS base64 (IV prepended internally)<br>' +
+            '<strong>Key:</strong> raw 192-bit (no hashing)'
+    };
   } else {
-    const bytes = CryptoJS.TripleDES.decrypt(input, key);
-    const plain = bytes.toString(CryptoJS.enc.Utf8);
-    if (!plain) throw new Error('Decryption failed — wrong key or malformed ciphertext.');
-    return { output: plain };
+    const bytes = CryptoJS.TripleDES.decrypt(input, keyWA, {});
+    return verifyAndDecode(bytes, '3DES');
   }
+}
+
+// Generate a random 8-byte IV as a CryptoJS WordArray.
+function generateCryptoJSIV(byteLen) {
+  const raw = window.crypto.getRandomValues(new Uint8Array(byteLen));
+  return CryptoJS.lib.WordArray.create(raw);
+}
+
+// Decode a CryptoJS decryption result and verify the magic prefix.
+// A wrong key typically corrupts the output, destroying the prefix.
+function verifyAndDecode(wordArray, algo) {
+  let plain;
+  try {
+    plain = wordArray.toString(CryptoJS.enc.Utf8);
+  } catch {
+    plain = '';
+  }
+
+  if (!plain || !plain.startsWith(DES_MAGIC)) {
+    throw new Error(
+      `Decryption failed — wrong key or malformed ciphertext. ` +
+      `(${algo} has no built-in authentication; this check catches most wrong-key cases ` +
+      `but cannot guarantee correctness for every input.)`
+    );
+  }
+
+  return { output: plain.slice(DES_MAGIC.length) };
 }
 
 // ── RSA-OAEP (Web Crypto API) ─────────────────────────────────
@@ -231,8 +317,8 @@ async function runRSA(input) {
     if (!pubPem) throw new Error('A public key is required to encrypt. Generate or paste one.');
     const pubKey = await importRSAKey(pubPem, 'PUBLIC KEY', 'encrypt');
     const enc    = new TextEncoder().encode(input);
-    // RSA-OAEP with 2048-bit key can encrypt at most 190 bytes
-    if (enc.length > 190) throw new Error('RSA can encrypt at most ~190 bytes. Use AES for longer text, or encrypt an AES key with RSA.');
+    if (enc.length > 190)
+      throw new Error('RSA can encrypt at most ~190 bytes. For longer text, encrypt with AES and encrypt the AES key with RSA.');
     const cipher = await window.crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pubKey, enc);
     return {
       output: btoa(String.fromCharCode(...new Uint8Array(cipher))),
@@ -242,7 +328,12 @@ async function runRSA(input) {
     if (!privPem) throw new Error('A private key is required to decrypt. Generate or paste one.');
     const privKey = await importRSAKey(privPem, 'PRIVATE KEY', 'decrypt');
     const ctBytes = Uint8Array.from(atob(input), c => c.charCodeAt(0));
-    const plain   = await window.crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privKey, ctBytes);
+    let plain;
+    try {
+      plain = await window.crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privKey, ctBytes);
+    } catch {
+      throw new Error('Decryption failed — wrong private key or malformed ciphertext.');
+    }
     return { output: new TextDecoder().decode(plain) };
   }
 }
@@ -262,29 +353,21 @@ async function importRSAKey(pem, type, usage) {
 function pemToDer(pem, type) {
   const header = `-----BEGIN ${type}-----`;
   const footer = `-----END ${type}-----`;
-  const b64 = pem.replace(header, '').replace(footer, '').replace(/\s/g, '');
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
+  const b64    = pem.replace(header, '').replace(footer, '').replace(/\s/g, '');
+  const bin    = atob(b64);
+  const bytes  = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes.buffer;
 }
 
 function derToPem(der, type) {
-  const b64 = btoa(String.fromCharCode(...new Uint8Array(der)));
+  const b64   = btoa(String.fromCharCode(...new Uint8Array(der)));
   const lines = b64.match(/.{1,64}/g).join('\n');
   return `-----BEGIN ${type}-----\n${lines}\n-----END ${type}-----`;
 }
 
-// ── Crypto Utilities ──────────────────────────────────────────
-async function sha(str, algorithm, outputBytes) {
-  const enc  = new TextEncoder().encode(str);
-  const hash = await window.crypto.subtle.digest(algorithm, enc);
-  // For 192-bit we take first 24 bytes of a SHA-384 digest
-  return new Uint8Array(hash).slice(0, outputBytes);
-}
-
+// ── Utilities ─────────────────────────────────────────────────
 function hexToBytes(hex) {
-  if (hex.length % 2 !== 0) throw new Error('Hex string has an odd length.');
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.length; i++)
     bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -293,6 +376,10 @@ function hexToBytes(hex) {
 
 function bytesToHex(bytes) {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function isValidHex(str) {
+  return /^[0-9a-fA-F]+$/.test(str) && str.length % 2 === 0;
 }
 
 // ── UI Helpers ────────────────────────────────────────────────
