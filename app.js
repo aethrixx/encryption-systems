@@ -73,7 +73,7 @@ function renderKeySection() {
         </div>
         <div class="field-group">
           <label>AES Key Size</label>
-          <select id="aes-bits">
+          <select id="aes-bits" onchange="updateAESLabel(this.value)">
             <option value="256" selected>256-bit</option>
             <option value="192">192-bit</option>
             <option value="128">128-bit</option>
@@ -81,6 +81,7 @@ function renderKeySection() {
         </div>
       </div>
       <p class="field-hint">Key is derived via PBKDF2 (100 000 iterations, SHA-256) with a random salt. The salt is stored in the ciphertext.</p>`;
+    updateAESLabel('256'); // sync label to default
 
   } else if (currentAlgo === 'DES') {
     sec.innerHTML = `
@@ -103,6 +104,12 @@ function renderKeySection() {
       </div>
       <p class="field-hint">3DES uses a fixed 192-bit key. The value you enter is used byte-for-byte — no hashing.</p>`;
   }
+}
+
+// ── AES button label ─────────────────────────────────────────
+function updateAESLabel(bits) {
+  const btn = document.getElementById('aes-algo-btn');
+  if (btn) btn.textContent = `AES-${bits}`;
 }
 
 // ── RSA Key Generation ───────────────────────────────────────
@@ -134,8 +141,8 @@ async function run() {
   hideError();
   hideOutput();
 
-  const input = document.getElementById('input-text').value.trim();
-  if (!input) { showError('Please enter some text first.'); return; }
+  const input = document.getElementById('input-text').value;
+  if (!input.trim()) { showError('Please enter some text first.'); return; }
 
   try {
     let result;
@@ -243,15 +250,23 @@ function runDES(input) {
   const keyWA = CryptoJS.enc.Latin1.parse(keyStr); // raw bytes, no hashing
 
   if (currentMode === 'encrypt') {
-    const ivWA = generateCryptoJSIV(8);
-    const ct   = CryptoJS.DES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
+    const ivWA  = generateCryptoJSIV(8);
+    const ivHex = wordArrayToHex(ivWA);
+    const ct    = CryptoJS.DES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
     return {
-      output: ct,
-      meta: '<strong>Format:</strong> CryptoJS base64 (IV prepended internally)<br>' +
+      output: ivHex + ':' + ct,
+      meta: '<strong>Format:</strong> ivHex:base64ciphertext<br>' +
             '<strong>Key:</strong> raw 64-bit (no hashing)'
     };
   } else {
-    const bytes = CryptoJS.DES.decrypt(input, keyWA, {});
+    const colonIdx = input.indexOf(':');
+    if (colonIdx === -1) throw new Error('Expected format: ivHex:ciphertext — colon separator not found.');
+    const ivHex = input.slice(0, colonIdx);
+    const ct    = input.slice(colonIdx + 1);
+    if (ivHex.length !== 16 || !isValidHex(ivHex))
+      throw new Error('IV must be 16 hex characters (8 bytes).');
+    const ivWA  = CryptoJS.enc.Hex.parse(ivHex);
+    const bytes = CryptoJS.DES.decrypt(ct, keyWA, { iv: ivWA });
     return verifyAndDecode(bytes, 'DES');
   }
 }
@@ -268,15 +283,23 @@ function run3DES(input) {
   const keyWA = CryptoJS.enc.Latin1.parse(keyStr); // raw bytes, no hashing
 
   if (currentMode === 'encrypt') {
-    const ivWA = generateCryptoJSIV(8);
-    const ct   = CryptoJS.TripleDES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
+    const ivWA  = generateCryptoJSIV(8);
+    const ivHex = wordArrayToHex(ivWA);
+    const ct    = CryptoJS.TripleDES.encrypt(DES_MAGIC + input, keyWA, { iv: ivWA }).toString();
     return {
-      output: ct,
-      meta: '<strong>Format:</strong> CryptoJS base64 (IV prepended internally)<br>' +
+      output: ivHex + ':' + ct,
+      meta: '<strong>Format:</strong> ivHex:base64ciphertext<br>' +
             '<strong>Key:</strong> raw 192-bit (no hashing)'
     };
   } else {
-    const bytes = CryptoJS.TripleDES.decrypt(input, keyWA, {});
+    const colonIdx = input.indexOf(':');
+    if (colonIdx === -1) throw new Error('Expected format: ivHex:ciphertext — colon separator not found.');
+    const ivHex = input.slice(0, colonIdx);
+    const ct    = input.slice(colonIdx + 1);
+    if (ivHex.length !== 16 || !isValidHex(ivHex))
+      throw new Error('IV must be 16 hex characters (8 bytes).');
+    const ivWA  = CryptoJS.enc.Hex.parse(ivHex);
+    const bytes = CryptoJS.TripleDES.decrypt(ct, keyWA, { iv: ivWA });
     return verifyAndDecode(bytes, '3DES');
   }
 }
@@ -285,6 +308,11 @@ function run3DES(input) {
 function generateCryptoJSIV(byteLen) {
   const raw = window.crypto.getRandomValues(new Uint8Array(byteLen));
   return CryptoJS.lib.WordArray.create(raw);
+}
+
+// Convert a CryptoJS WordArray to a lowercase hex string.
+function wordArrayToHex(wa) {
+  return wa.toString(CryptoJS.enc.Hex);
 }
 
 // Decode a CryptoJS decryption result and verify the magic prefix.
